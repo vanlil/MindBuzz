@@ -530,6 +530,9 @@
   <data name="SaveError_Detail" xml:space="preserve">
     <value>Le fichier sur le disque n'a pas été modifié.</value>
   </data>
+  <data name="SaveError_TooLarge" xml:space="preserve">
+    <value>le document est trop volumineux pour être rouvert. Raccourcissez les notes longues ou répartissez-le sur plusieurs documents.</value>
+  </data>
   <data name="LoadProblems_Title" xml:space="preserve">
     <value>Ouvert avec des problèmes</value>
   </data>
@@ -1070,6 +1073,9 @@ La petite icône de page sur un sujet indique qu'il a une note.</value>
   </data>
   <data name="A11y_MapNothingSelected" xml:space="preserve">
     <value>Carte mentale, rien de sélectionné</value>
+  </data>
+  <data name="A11y_SelectedCountFormat" xml:space="preserve">
+    <value>{0} sujets sélectionnés</value>
   </data>
   <data name="A11y_LevelCentral" xml:space="preserve">
     <value>sujet central</value>

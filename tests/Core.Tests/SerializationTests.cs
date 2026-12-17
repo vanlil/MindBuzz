@@ -434,4 +434,48 @@ public sealed class AtomicFileTests : IDisposable
 
         Assert.True(DocumentEquality.AreEqual(document, MbzFile.Load(path).Document!));
     }
+
+    /// <summary>
+    /// The reader refuses an entry over its size limit, so a save must never write one: it would replace a readable
+    /// document with one MindBuzz cannot open. A small limit stands in for the real 128 MiB, so the test stays fast.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("correct horse")]
+    public void A_save_never_replaces_a_document_with_one_the_reader_refuses(string? password)
+    {
+        string folder = Directory.CreateTempSubdirectory("mindbuzz-size-").FullName;
+        try
+        {
+            string path = Path.Join(folder, "Plan.mbz");
+            MbzFile.Save(path, TestMaps.Small(), "tests", password);
+            byte[] original = File.ReadAllBytes(path);
+
+            Map map = TestMaps.Small().Maps[0];
+            Document large = new([map with { Root = map.Root with { Note = new string('x', 10_000) } }]);
+
+            Assert.Throws<DocumentTooLargeException>(() =>
+                AtomicFile.Write(path, stream => MbzWriter.Write(stream, large, "tests", password, maxEntryBytes: 4096)));
+
+            Assert.Equal(original, File.ReadAllBytes(path));
+            Assert.Equal(["Plan.mbz"], Directory.GetFiles(folder).Select(Path.GetFileName));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    /// <summary>The limit is the reader's own, so whatever the writer lets through, the reader opens.</summary>
+    [Fact]
+    public void A_document_within_the_limit_is_written_and_read_back()
+    {
+        Map map = TestMaps.Small().Maps[0];
+        Document document = new([map with { Root = map.Root with { Note = new string('x', 2_000) } }]);
+        using var stream = new MemoryStream();
+
+        MbzWriter.Write(stream, document, "tests", password: null, maxEntryBytes: 4096);
+
+        Assert.Equal(2_000, MbzReader.Read(new MemoryStream(stream.ToArray())).Document!.Maps[0].Root.Note.Length);
+    }
 }

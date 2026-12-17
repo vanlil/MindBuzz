@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Runtime.CompilerServices;
 
 namespace MindBuzz.Core.Model;
 
@@ -15,16 +14,14 @@ public sealed record Map(MapId Id, Topic Root)
     public ImmutableArray<Relationship> Relationships { get; init; } = [];
 
     /// <summary>
-    /// Where each topic sits, built on first use and cached per map instance. A map is immutable, so the cache can
-    /// never go stale; an edit makes a new map, which builds its own index when asked.
+    /// Where each topic sits, built on first use and kept for the most recently used maps. A map is immutable, so the
+    /// cache can never go stale; an edit makes a new map, which builds its own index when asked.
     /// </summary>
-    public TopicIndex Index => IndexCache.GetValue(this, static map => new TopicIndex(map.Root));
+    public TopicIndex Index => TopicIndexCache.Get(this);
 
     public Topic? Find(TopicId id) => Index.Find(id);
 
     public bool Contains(TopicId id) => Index.Contains(id);
-
-    private static readonly ConditionalWeakTable<Map, TopicIndex> IndexCache = [];
 }
 
 /// <summary>A document: one or more maps, in tab order.</summary>

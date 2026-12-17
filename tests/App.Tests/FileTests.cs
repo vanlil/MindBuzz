@@ -266,17 +266,20 @@ public sealed class FileTests : IDisposable
     /// <summary>Esc or the dialog's close button may be an accident: it must not delete the only copy of the
     /// work.</summary>
     [AvaloniaFact]
-    public async Task Dismissing_the_recovery_question_opens_the_document_and_keeps_the_recovery()
+    public async Task Dismissing_the_recovery_question_opens_nothing_and_keeps_the_recovery()
     {
         string path = SavedWithNewerRecovery();
+        Edit("mine");
 
-        // No answer queued: the fake dialog answers as Esc does.
-        await _main.OpenFromOutsideAsync(path, askFirst: false);
+        // Don't Save for the document on screen; then no answer queued: the fake dialog answers as Esc does.
+        _ui.Answers.Enqueue(DontSave);
+        await _main.OpenFromOutsideAsync(path, askFirst: true);
 
-        Assert.Equal("saved", _main.ActiveMap.Root.Text);
-        Assert.False(_main.IsDirty);
+        Assert.Equal("mine", _main.ActiveMap.Root.Text);
+        Assert.Null(_main.FilePath);
+        Assert.True(_main.IsDirty);
         await Task.Delay(200);
-        Assert.True(File.Exists(RecoveryFile.PathFor(path)));
+        Assert.Equal("recovered", MbzFile.Load(RecoveryFile.PathFor(path)).Document!.Maps[0].Root.Text);
         Assert.True(RecoveryFile.HasNewerRecovery(path), "offered again next time");
     }
 
@@ -336,4 +339,79 @@ public sealed class FileTests : IDisposable
 
     /// <summary>File deletes run on the recovery queue; wait for the condition, never a fixed sleep.</summary>
     private static bool SpinUntil(Func<bool> condition) => SpinWait.SpinUntil(condition, TimeSpan.FromSeconds(5));
+
+    /// <summary>A saved document with unsaved changes and their recovery file on disk.</summary>
+    private async Task<string> ChangedWithRecovery()
+    {
+        string path = PathOf("Plan.mbz");
+        MbzFile.Save(path, Doc("saved"), "tests");
+        await _main.OpenFromOutsideAsync(path, askFirst: false);
+        Edit("changed");
+        RecoveryFile.Write(path, Doc("changed"), "tests", hide: false);
+        return path;
+    }
+
+    /// <summary>
+    /// "Don't Save" is only carried out once another document replaces this one. Cancelling the file dialog, or a
+    /// file that cannot be opened, leaves the changes on screen, and they keep their crash protection.
+    /// </summary>
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Open_that_replaces_nothing_after_dont_save_keeps_the_recovery(bool refusedFile)
+    {
+        string path = await ChangedWithRecovery();
+        if (refusedFile)
+        {
+            string junk = PathOf("Junk.mbz");
+            await File.WriteAllTextAsync(junk, "not a map");
+            _ui.PickedPaths.Enqueue(junk);
+        }
+
+        _ui.Answers.Enqueue(DontSave);
+        await Run(CommandId.Open);
+
+        Assert.Equal("changed", _main.ActiveMap.Root.Text);
+        Assert.True(_main.IsDirty);
+        await Task.Delay(200);
+        Assert.True(File.Exists(RecoveryFile.PathFor(path)));
+
+        // And the emergency write still has the changes to write.
+        File.Delete(RecoveryFile.PathFor(path));
+        _main.EmergencySave();
+        Assert.Equal("changed", MbzFile.Load(RecoveryFile.PathFor(path)).Document!.Maps[0].Root.Text);
+    }
+
+    [AvaloniaFact]
+    public async Task Open_of_another_file_after_dont_save_deletes_the_old_recovery()
+    {
+        string path = await ChangedWithRecovery();
+        string other = PathOf("Other.mbz");
+        MbzFile.Save(other, Doc("other"), "tests");
+        _ui.Answers.Enqueue(DontSave);
+        _ui.PickedPaths.Enqueue(other);
+
+        await Run(CommandId.Open);
+
+        Assert.Equal("other", _main.ActiveMap.Root.Text);
+        Assert.True(SpinUntil(() => !File.Exists(RecoveryFile.PathFor(path))));
+    }
+
+    /// <summary>Reopening the same file after "Don't Save": its recovery holds exactly the changes just declined, so
+    /// it is not offered.</summary>
+    [AvaloniaFact]
+    public async Task Reopening_the_file_after_dont_save_does_not_offer_the_declined_changes()
+    {
+        string path = await ChangedWithRecovery();
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(-5));
+        _ui.Answers.Enqueue(DontSave);
+        _ui.PickedPaths.Enqueue(path);
+
+        await Run(CommandId.Open);
+
+        Assert.Single(_ui.Questions);
+        Assert.Equal("saved", _main.ActiveMap.Root.Text);
+        Assert.False(_main.IsDirty);
+        Assert.True(SpinUntil(() => !File.Exists(RecoveryFile.PathFor(path))));
+    }
 }

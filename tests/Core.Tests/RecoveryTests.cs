@@ -179,4 +179,64 @@ public sealed class RecoveryTests : IDisposable
 
         Assert.NotEmpty(_failures);
     }
+
+    /// <summary>
+    /// A write that failed (a drive gone for a moment) keeps its state: the emergency write finds it and writes it,
+    /// instead of returning as if the work were safe.
+    /// </summary>
+    [Fact]
+    public void The_emergency_write_retries_a_failed_background_write()
+    {
+        string folder = Path.Join(_folder, "drive");
+        string document = Path.Join(folder, "Plan.mbz");
+        _writer.Changed(document, Doc("unsaved"), dirty: true);
+        _time.Advance(TimeSpan.FromSeconds(3));
+        Settle();
+        Assert.NotEmpty(_failures);
+
+        Directory.CreateDirectory(folder);
+        Assert.True(_writer.WriteNow());
+
+        Assert.Equal("unsaved", MbzFile.Load(RecoveryFile.PathFor(document)).Document!.Maps[0].Root.Text);
+    }
+
+    [Fact]
+    public void A_failed_write_is_tried_again_after_the_interval()
+    {
+        string folder = Path.Join(_folder, "drive");
+        string document = Path.Join(folder, "Plan.mbz");
+        _writer.Changed(document, Doc("unsaved"), dirty: true);
+        _time.Advance(TimeSpan.FromSeconds(3));
+        Settle();
+        Directory.CreateDirectory(folder);
+
+        _time.Advance(RecoveryWriter.MinimumInterval);
+        Settle();
+
+        Assert.True(File.Exists(RecoveryFile.PathFor(document)));
+    }
+
+    [Fact]
+    public void The_emergency_write_says_whether_the_work_is_in_the_recovery_file()
+    {
+        Assert.False(_writer.WriteNow());
+
+        _writer.Changed(_document, Doc("one"), dirty: true);
+        _time.Advance(TimeSpan.FromSeconds(3));
+        Settle();
+        Assert.True(_writer.WriteNow());
+        Assert.Equal("one", RecoveredText());
+
+        _writer.Discard(_document);
+        Assert.False(_writer.WriteNow());
+    }
+
+    [Fact]
+    public void A_failing_emergency_write_throws_rather_than_claiming_success()
+    {
+        string missing = Path.Join(_folder, "no-such-folder", "Plan.mbz");
+        _writer.Changed(missing, Doc("x"), dirty: true);
+
+        Assert.ThrowsAny<IOException>(() => _writer.WriteNow());
+    }
 }

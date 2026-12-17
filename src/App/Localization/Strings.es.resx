@@ -530,6 +530,9 @@
   <data name="SaveError_Detail" xml:space="preserve">
     <value>El archivo en el disco no se ha modificado.</value>
   </data>
+  <data name="SaveError_TooLarge" xml:space="preserve">
+    <value>el documento es demasiado grande para volver a abrirse. Acorta las notas largas o divídelo en varios documentos.</value>
+  </data>
   <data name="LoadProblems_Title" xml:space="preserve">
     <value>Abierto con problemas</value>
   </data>
@@ -1070,6 +1073,9 @@ El pequeño icono de página en un tema indica que tiene una nota.</value>
   </data>
   <data name="A11y_MapNothingSelected" xml:space="preserve">
     <value>Mapa mental, nada seleccionado</value>
+  </data>
+  <data name="A11y_SelectedCountFormat" xml:space="preserve">
+    <value>{0} temas seleccionados</value>
   </data>
   <data name="A11y_LevelCentral" xml:space="preserve">
     <value>tema central</value>

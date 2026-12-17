@@ -292,7 +292,8 @@ internal sealed partial class MapCanvas : Control, ViewModels.IMapView
         base.OnPropertyChanged(change);
 
         // What a screen reader hears follows the map and the selection (MapCanvas.Automation.cs).
-        if (change.Property == MapProperty || change.Property == SelectedTopicProperty || change.Property == SelectedRelationshipProperty)
+        if (change.Property == MapProperty || change.Property == SelectedTopicProperty || change.Property == SelectedRelationshipProperty
+            || change.Property == SelectedTopicsProperty)
         {
             AnnounceSelection();
         }

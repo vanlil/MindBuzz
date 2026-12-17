@@ -530,6 +530,9 @@
   <data name="SaveError_Detail" xml:space="preserve">
     <value>Die Datei auf dem Datenträger wurde nicht verändert.</value>
   </data>
+  <data name="SaveError_TooLarge" xml:space="preserve">
+    <value>das Dokument ist zu groß, um wieder geöffnet zu werden. Kürze lange Notizen oder teile es auf mehrere Dokumente auf.</value>
+  </data>
   <data name="LoadProblems_Title" xml:space="preserve">
     <value>Mit Problemen geöffnet</value>
   </data>
@@ -1070,6 +1073,9 @@ Das kleine Seitensymbol an einem Thema zeigt, dass es eine Notiz hat.</value>
   </data>
   <data name="A11y_MapNothingSelected" xml:space="preserve">
     <value>Mindmap, nichts ausgewählt</value>
+  </data>
+  <data name="A11y_SelectedCountFormat" xml:space="preserve">
+    <value>{0} Themen ausgewählt</value>
   </data>
   <data name="A11y_LevelCentral" xml:space="preserve">
     <value>zentrales Thema</value>

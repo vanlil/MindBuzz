@@ -77,6 +77,10 @@ internal sealed class FakeUiServices : IUiServices
     /// <summary>When set, the clipboard throws it, as a busy clipboard can on Windows.</summary>
     public Exception? ClipboardFails { get; set; }
 
+    /// <summary>When set, putting something on the clipboard completes only when the test completes it: a slow
+    /// clipboard, during which the user can go on working.</summary>
+    public TaskCompletionSource<bool>? ClipboardGate { get; set; }
+
     /// <summary>False: a session without a clipboard, where nothing can be copied.</summary>
     public bool HasClipboard { get; set; } = true;
 
@@ -93,7 +97,7 @@ internal sealed class FakeUiServices : IUiServices
         }
 
         Clipboard = new ClipboardContent(clip, text);
-        return Task.FromResult(true);
+        return ClipboardGate?.Task ?? Task.FromResult(true);
     }
 
     public Task<ClipboardContent> GetClipboardAsync() =>

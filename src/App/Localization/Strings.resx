@@ -595,6 +595,10 @@
   <data name="SaveError_Detail" xml:space="preserve">
     <value>The file on disk was not changed.</value>
   </data>
+  <data name="SaveError_TooLarge" xml:space="preserve">
+    <value>the document is too large to be opened again. Shorten long notes, or split it into several documents.</value>
+    <comment>Replaces the system's error message ({1} of SaveError_MessageFormat) when the document is larger than MindBuzz can open. Starts in lower case: it follows a colon.</comment>
+  </data>
   <data name="LoadProblems_Title" xml:space="preserve">
     <value>Opened with Problems</value>
   </data>
@@ -1166,6 +1170,10 @@ The small page icon on a topic shows that it has a note.</value>
   </data>
   <data name="A11y_MapNothingSelected" xml:space="preserve">
     <value>Mind map, nothing selected</value>
+  </data>
+  <data name="A11y_SelectedCountFormat" xml:space="preserve">
+    <value>{0} topics selected</value>
+    <comment>Before the selected topic's description, for screen readers, while several topics are selected; {0} is how many.</comment>
   </data>
   <data name="A11y_LevelCentral" xml:space="preserve">
     <value>central topic</value>

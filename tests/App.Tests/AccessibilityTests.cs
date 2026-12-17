@@ -71,4 +71,43 @@ public sealed class AccessibilityTests
         s.Press(Key.Right);
         Assert.StartsWith("Central Topic, central topic", s.Canvas.SpokenName, StringComparison.Ordinal);
     }
+
+    /// <summary>Delete and Cut act on every selected topic, so a screen reader must hear how many there are, and hear
+    /// it change even when the leading topic stays the same.</summary>
+    [AvaloniaFact]
+    public void Several_selected_topics_are_announced_with_their_count()
+    {
+        var s = new Session();
+        TopicId Add(string text)
+        {
+            s.Main.Select(s.Central.Id);
+            s.Main.Execute(CommandId.NewSubtopic);
+            Session.Pump();
+            s.Type(text);
+            s.Press(Key.Enter);
+            return s.Main.SelectedTopic!.Value;
+        }
+
+        TopicId one = Add("One");
+        TopicId two = Add("Two");
+        TopicId three = Add("Three");
+        s.Main.Select(one);
+        s.Main.ToggleSelected(two);
+        s.Main.ToggleSelected(three);
+        Session.Pump();
+        Assert.StartsWith("3 topics selected, Three, main topic", s.Canvas.SpokenName, StringComparison.Ordinal);
+
+        var heard = new List<string>();
+        AutomationPeer peer = ControlAutomationPeer.CreatePeerForElement(s.Canvas);
+        peer.PropertyChanged += (_, e) => heard.Add((string)e.NewValue!);
+
+        s.Main.ToggleSelected(one);
+        Session.Pump();
+        Assert.StartsWith("2 topics selected, Three", s.Canvas.SpokenName, StringComparison.Ordinal);
+        Assert.Contains(s.Canvas.SpokenName, heard);
+
+        s.Main.SelectOnly(three);
+        Session.Pump();
+        Assert.StartsWith("Three, main topic", s.Canvas.SpokenName, StringComparison.Ordinal);
+    }
 }

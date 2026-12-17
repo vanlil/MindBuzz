@@ -167,6 +167,51 @@ public sealed class UndoHistoryTests
         Assert.Equal(new EditTarget(M1, Id("B")), step.Target);
         Assert.NotEqual(onMap2, step.Target);
     }
+
+    /// <summary>
+    /// The history keeps every earlier version of a map; their topic indexes must not stay with them, or memory grows
+    /// by a full index per edit. Only the most recently used ones are kept, and a dropped one is rebuilt on demand.
+    /// </summary>
+    [Fact]
+    public void Earlier_versions_of_a_map_do_not_keep_their_topic_indexes()
+    {
+        Map first = _history.Current.Maps[0];
+        WeakReference index = IndexOf(first);
+
+        for (int edit = 0; edit < 2 * TopicIndexCache.Capacity; edit++)
+        {
+            _history.Execute(new SetTopicText(M1, Id("B"), $"edit {edit}"), Here);
+            Assert.NotNull(_history.Current.Maps[0].Find(Id("B")));
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.False(index.IsAlive, "the first version's index outlived the cache");
+        Assert.True(TopicIndexCache.Count <= TopicIndexCache.Capacity);
+
+        // Undo all the way back still finds every topic: the index is rebuilt.
+        while (_history.CanUndo)
+        {
+            _history.Undo();
+        }
+
+        Assert.Same(first, _history.Current.Maps[0]);
+        Assert.Equal("B", first.Find(Id("B"))!.Text);
+        GC.KeepAlive(first);
+    }
+
+    [Fact]
+    public void A_map_asked_twice_uses_the_same_index()
+    {
+        Map map = _history.Current.Maps[0];
+
+        Assert.Same(map.Index, map.Index);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference IndexOf(Map map) => new(map.Index);
 }
 
 /// <summary>

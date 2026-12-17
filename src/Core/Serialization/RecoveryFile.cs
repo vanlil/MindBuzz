@@ -89,7 +89,17 @@ public sealed class RecoveryWriter : IDisposable
     private Task _queue = Task.CompletedTask;
     private string? _path;
     private string? _password;
+
+    /// <summary>The newest unsaved state not yet known to be on disk. Cleared only by a write that succeeded, so a
+    /// failed one leaves it for the next attempt.</summary>
     private Document? _pending;
+
+    /// <summary>The state a queued write is writing, so the timer does not queue the same state twice.</summary>
+    private Document? _inFlight;
+
+    /// <summary>True while there are unsaved changes to protect: the recovery file should hold them.</summary>
+    private bool _protecting;
+
     private DateTimeOffset _lastChange;
     private DateTimeOffset _lastWrite = DateTimeOffset.MinValue;
 
@@ -130,11 +140,13 @@ public sealed class RecoveryWriter : IDisposable
             if (documentPath is null || !dirty)
             {
                 _pending = null;
+                _protecting = false;
                 _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                 return;
             }
 
             _pending = document;
+            _protecting = true;
             _lastChange = _time.GetUtcNow();
             Schedule();
         }
@@ -162,6 +174,7 @@ public sealed class RecoveryWriter : IDisposable
         lock (_gate)
         {
             _pending = null;
+            _protecting = false;
             _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             if (documentPath is not null)
             {
@@ -174,7 +187,10 @@ public sealed class RecoveryWriter : IDisposable
     /// Writes the pending snapshot now, on the calling thread: the emergency save from the global exception handler. It
     /// never touches the document itself.
     /// </summary>
-    public void WriteNow()
+    /// <returns>True when the recovery file now holds the latest unsaved state (written here or by an earlier write
+    /// that succeeded); false when there is nothing to protect. A failed write throws, so a caller never reports work
+    /// as safe that is not.</returns>
+    public bool WriteNow()
     {
         // A write still queued holds an older snapshot: let it finish first, or it would replace the newest one
         // written here. Bounded, because this runs while the process is going down.
@@ -183,15 +199,24 @@ public sealed class RecoveryWriter : IDisposable
         string? path;
         Document? document;
         string? password;
+        bool protecting;
         lock (_gate)
         {
-            (path, document, password) = (_path, _pending, _password);
+            (path, document, password, protecting) = (_path, _pending, _password, _protecting);
         }
 
-        if (path is not null && document is not null)
+        if (path is null || !protecting)
+        {
+            return false;
+        }
+
+        if (document is not null)
         {
             RecoveryFile.Write(path, document, _generator, _hide, password);
+            Written(document);
         }
+
+        return true;
     }
 
     /// <summary>
@@ -238,26 +263,72 @@ public sealed class RecoveryWriter : IDisposable
                 return;
             }
 
-            _pending = null;
+            if (ReferenceEquals(document, _inFlight))
+            {
+                return;
+            }
+
+            // The state stays pending until its write succeeds: a failed write (a drive gone for a moment) is tried
+            // again, and the emergency write still finds it.
+            _inFlight = document;
             _lastWrite = now;
             string? password = _password;
-            Enqueue(() => RecoveryFile.Write(path, document, _generator, _hide, password));
+            Enqueue(
+                () => RecoveryFile.Write(path, document, _generator, _hide, password),
+                succeeded => Finished(document, succeeded));
         }
     }
 
-    private void Enqueue(Action work)
+    private void Finished(Document document, bool succeeded)
+    {
+        if (succeeded)
+        {
+            Written(document);
+        }
+
+        lock (_gate)
+        {
+            if (ReferenceEquals(_inFlight, document))
+            {
+                _inFlight = null;
+            }
+
+            if (!succeeded && ReferenceEquals(_pending, document))
+            {
+                Schedule();
+            }
+        }
+    }
+
+    /// <summary>The state is on disk: nothing pending, unless a newer state came in meanwhile.</summary>
+    private void Written(Document document)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_pending, document))
+            {
+                _pending = null;
+            }
+        }
+    }
+
+    private void Enqueue(Action work, Action<bool>? finished = null)
     {
         _queue = _queue.ContinueWith(
             _ =>
             {
+                bool succeeded = false;
                 try
                 {
                     work();
+                    succeeded = true;
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 {
                     _report(exception);
                 }
+
+                finished?.Invoke(succeeded);
             },
             CancellationToken.None,
             TaskContinuationOptions.None,

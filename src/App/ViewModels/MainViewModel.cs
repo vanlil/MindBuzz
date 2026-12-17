@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
@@ -932,7 +933,9 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
             OnPropertyChanged(nameof(DisplayMap));
         }
 
-        SelectedTopic = hit.Topic;
+        // One topic, even when the hit is the one already leading several: Delete must not take the others along
+        // unseen.
+        SetSelection([hit.Topic]);
 
         if (hit.Field == HitField.Note)
         {
@@ -976,11 +979,15 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
     /// </summary>
     private async Task CopyAsync(bool cut)
     {
+        // Taken before the clipboard is awaited: Cut deletes exactly what it copied, never a selection made meanwhile.
         TopicId topic = SelectedTopic!.Value;
+        ImmutableArray<TopicId> topics = [.. SelectedTopics];
+        Map map = ActiveMap;
+        Document before = Document;
 
         // Several selected topics are copied, and cut, together; pasted, they come back side by side.
-        bool several = SelectedTopics.Count > 1;
-        if ((several ? Clip.Copy(ActiveMap, SelectedTopics, withCentral: !cut) : Clip.Copy(ActiveMap, topic)) is not { } clip)
+        bool several = topics.Length > 1;
+        if ((several ? Clip.Copy(map, topics, withCentral: !cut) : Clip.Copy(map, topic)) is not { } clip)
         {
             return;
         }
@@ -992,9 +999,11 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
             return;
         }
 
-        if (cut)
+        // The document changed while the clipboard was busy: what was copied may no longer be what the map holds, so
+        // the cut stays a copy.
+        if (cut && ReferenceEquals(Document, before))
         {
-            ApplyAnimated(several ? new DeleteTopics(ActiveMap.Id, [.. SelectedTopics], topic) : new DeleteTopic(ActiveMap.Id, topic));
+            ApplyAnimated(several ? new DeleteTopics(map.Id, topics, topic) : new DeleteTopic(map.Id, topic));
         }
     }
 
@@ -1855,6 +1864,13 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
         }
 
         Show(step.Document, step.Target);
+
+        // Undo and redo select one topic again, also when it already led several (which Show keeps for edits).
+        if (SelectedTopics.Count > 1 && SelectedTopic is { } only)
+        {
+            SetSelection([only]);
+        }
+
         StatusText = string.Format(CultureInfo.CurrentCulture, format, KindText(step.Kind));
         Commands.RefreshAll();
     }
@@ -1923,6 +1939,12 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
     public async Task<bool> ConfirmCloseAsync()
     {
         _closeConfirmed = await ConfirmDiscardAsync().ConfigureAwait(true);
+        if (_closeConfirmed)
+        {
+            // The window closes now, so the changes declined with "Don't Save" are gone for good.
+            DiscardDeclinedRecovery();
+        }
+
         return _closeConfirmed;
     }
 
@@ -1974,8 +1996,9 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
 
         try
         {
-            EmergencySave();
-            return Strings.Crash_RecoveryWritten;
+            // False: the writer holds nothing to protect although the document is dirty. Never claim the work is safe
+            // then.
+            return _recovery.WriteNow() ? Strings.Crash_RecoveryWritten : Strings.Crash_RecoveryFailed;
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {
@@ -1993,7 +2016,16 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
             return;
         }
 
-        await OpenPathAsync(path).ConfigureAwait(true);
+        try
+        {
+            await OpenPathAsync(path).ConfigureAwait(true);
+        }
+        finally
+        {
+            // Nothing replaced the document (the file was refused, a password cancelled): its changes stay, and so
+            // does their recovery file.
+            _declinedRecovery = null;
+        }
     }
 
     private async Task NewAsync()
@@ -2023,9 +2055,17 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
             return;
         }
 
-        if (await _ui.PickOpenPathAsync().ConfigureAwait(true) is { } path)
+        try
         {
-            await OpenPathAsync(path).ConfigureAwait(true);
+            if (await _ui.PickOpenPathAsync().ConfigureAwait(true) is { } path)
+            {
+                await OpenPathAsync(path).ConfigureAwait(true);
+            }
+        }
+        finally
+        {
+            // Cancelled, or nothing replaced the document: its changes stay, and so does their recovery file.
+            _declinedRecovery = null;
         }
     }
 
@@ -2061,7 +2101,7 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
         {
             await _ui.ShowMessageAsync(new MessageRequest(
                 Strings.SaveError_Title,
-                string.Format(CultureInfo.CurrentCulture, Strings.SaveError_MessageFormat, Path.GetFileName(path), exception.Message),
+                SaveErrorText(path, exception),
                 Strings.Dialog_Close)
             {
                 Legal = Strings.SaveError_Detail,
@@ -2143,7 +2183,7 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
         {
             await _ui.ShowMessageAsync(new MessageRequest(
                 Strings.Export_ErrorTitle,
-                string.Format(CultureInfo.CurrentCulture, Strings.SaveError_MessageFormat, Path.GetFileName(path), exception.Message),
+                SaveErrorText(path, exception),
                 Strings.Dialog_Close)).ConfigureAwait(true);
         }
     }
@@ -2300,8 +2340,26 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
         PanelView?.CommitPendingText();
     }
 
+    /// <summary>
+    /// The document whose changes were declined with "Don't Save", while the action that replaces it is still under
+    /// way; empty for an untitled one; null when there is none.
+    /// </summary>
+    private string? _declinedRecovery;
+
+    /// <summary>The declined changes are gone for good (another document replaced them, or the window closes):
+    /// their recovery file goes too.</summary>
+    private void DiscardDeclinedRecovery()
+    {
+        if (_declinedRecovery is { } declined)
+        {
+            _declinedRecovery = null;
+            _recovery.Discard(declined.Length > 0 ? declined : null);
+        }
+    }
+
     private async Task<bool> ConfirmDiscardAsync()
     {
+        _declinedRecovery = null;
         CommitPendingEdits();
 
         if (!IsDirty)
@@ -2322,7 +2380,9 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
             case 2:
                 return await SaveAsync(saveAs: false).ConfigureAwait(true);
             case 0:
-                _recovery.Discard(FilePath);
+                // Deleted only once another document has replaced this one: an Open cancelled in the file dialog, or
+                // a file that cannot be opened, leaves these changes on screen, and they keep their recovery file.
+                _declinedRecovery = FilePath ?? string.Empty;
                 return true;
             default:
                 return false;
@@ -2373,7 +2433,11 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
             return;
         }
 
-        if (RecoveryFile.HasNewerRecovery(path) && await OfferRecoveryAsync(path, name, password).ConfigureAwait(true))
+        // Reopening the document whose changes were just declined: its recovery file holds exactly those changes, so
+        // it is not offered; it goes when the document is replaced.
+        bool declined = _declinedRecovery is { Length: > 0 } old
+            && string.Equals(Path.GetFullPath(old), Path.GetFullPath(path), OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+        if (!declined && RecoveryFile.HasNewerRecovery(path) && await OfferRecoveryAsync(path, name, password).ConfigureAwait(true))
         {
             return;
         }
@@ -2401,8 +2465,8 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
     /// buttons).</summary>
     private const int Dismissed = 3;
 
-    /// <summary>The recovery offer. True when it loaded something itself (restore or copy); false to open the
-    /// document.</summary>
+    /// <summary>The recovery offer. True when the open is finished here (restored, opened as a copy, or the question
+    /// dismissed, which opens nothing); false to open the document.</summary>
     /// <param name="password">The document's password: an encrypted document's recovery copy is encrypted with
     /// it.</param>
     private async Task<bool> OfferRecoveryAsync(string path, string name, string? password)
@@ -2425,9 +2489,10 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
 
         if (answer == Dismissed)
         {
-            // Esc or the close button, perhaps by accident: the document opens, and the recovery file, the only copy
-            // of that work, stays and is offered again next time.
-            return false;
+            // Esc or the close button, perhaps by accident: nothing opens, and the recovery file, the only copy of that
+            // work, stays and is offered again next time. Opening the document instead would let its next recovery
+            // write replace that file.
+            return true;
         }
 
         LoadResult recovered;
@@ -2462,6 +2527,9 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
         // The keyboard goes to the map: a title box that kept it would go on showing the old document's title.
         PanelView?.FocusCanvas();
         _closeConfirmed = false;
+
+        // Queued before the new document's own recovery work, so a delete for the same file cannot overtake it.
+        DiscardDeclinedRecovery();
         FilePath = path;
         SetPassword(password);
         _history.Reset(document, unsaved);
@@ -2482,6 +2550,13 @@ public sealed partial class MainViewModel : ObservableObject, ICommandHost, IDis
         OnPropertyChanged(nameof(WindowTitle));
         _recovery.Changed(FilePath, _history.Current, _history.IsDirty);
     }
+
+    /// <summary>Why a save failed: the system's message, or ours when the document is too large to open again.</summary>
+    private static string SaveErrorText(string path, Exception exception) => string.Format(
+        CultureInfo.CurrentCulture,
+        Strings.SaveError_MessageFormat,
+        Path.GetFileName(path),
+        exception is DocumentTooLargeException ? Strings.SaveError_TooLarge : exception.Message);
 
     private Task ShowOpenErrorAsync(string message) =>
         _ui.ShowMessageAsync(new MessageRequest(Strings.OpenError_Title, message, Strings.Dialog_Close));

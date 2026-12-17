@@ -220,4 +220,96 @@ public sealed class MultiSelectTests
 
         Assert.NotEqual(File.ReadAllBytes(frames[0]), File.ReadAllBytes(frames[1]));
     }
+
+    /// <summary>A view model with main topics One and Two, both selected, Two leading.</summary>
+    private static (ViewModels.MainViewModel Main, FakeUiServices Ui, TopicId One, TopicId Two) TwoSelected()
+    {
+        var ui = new FakeUiServices();
+        var main = new ViewModels.MainViewModel(ui, new FakePlatformShell(), HostPlatform.Windows);
+        TopicId Add(string text)
+        {
+            main.Select(main.ActiveMap.Root.Id);
+            main.Execute(CommandId.NewSubtopic);
+            main.CommitEdit(text);
+            return main.SelectedTopic!.Value;
+        }
+
+        TopicId one = Add("One");
+        TopicId two = Add("Two");
+        main.Select(one);
+        main.ToggleSelected(two);
+        Assert.Equal([one, two], main.SelectedTopics);
+        Assert.Equal(two, main.SelectedTopic);
+        return (main, ui, one, two);
+    }
+
+    /// <summary>A search step selects one topic, also when the hit is the one already leading: Delete afterwards
+    /// must not take the others along unseen.</summary>
+    [AvaloniaFact]
+    public void Going_to_a_hit_on_the_leading_topic_selects_it_alone()
+    {
+        (ViewModels.MainViewModel main, _, TopicId one, TopicId two) = TwoSelected();
+
+        main.GoToHit(new Core.Search.SearchHit(main.ActiveMap.Id, two, Core.Search.HitField.Text, 0, 0, 3));
+
+        Assert.Equal([two], main.SelectedTopics);
+        main.Execute(CommandId.DeleteTopic);
+        Assert.NotNull(main.ActiveMap.Find(one));
+        Assert.Null(main.ActiveMap.Find(two));
+    }
+
+    [AvaloniaFact]
+    public void Undo_selects_one_topic_also_when_it_already_led_several()
+    {
+        (ViewModels.MainViewModel main, _, _, TopicId two) = TwoSelected();
+        main.Apply(new SetMarker(main.ActiveMap.Id, two, MarkerGroups.Priority, "1"));
+        Assert.Equal(2, main.SelectedTopics.Count);
+
+        main.Execute(CommandId.Undo);
+
+        Assert.Equal([two], main.SelectedTopics);
+    }
+
+    /// <summary>Cut deletes exactly what it copied: a selection made while the clipboard was busy is left alone.</summary>
+    [AvaloniaFact]
+    public async Task A_slow_cut_never_deletes_a_selection_made_meanwhile()
+    {
+        (ViewModels.MainViewModel main, FakeUiServices ui, TopicId one, TopicId two) = TwoSelected();
+        main.Select(main.ActiveMap.Root.Id);
+        main.Execute(CommandId.NewSubtopic);
+        main.CommitEdit("Three");
+        TopicId three = main.SelectedTopic!.Value;
+        main.Select(one);
+        main.ToggleSelected(two);
+        ui.ClipboardGate = new TaskCompletionSource<bool>();
+
+        main.Execute(CommandId.Cut);
+        main.Select(three);
+        ui.ClipboardGate.SetResult(true);
+        await Task.Yield();
+        Session.Pump();
+
+        Assert.NotNull(main.ActiveMap.Find(three));
+        Assert.Null(main.ActiveMap.Find(one));
+        Assert.Null(main.ActiveMap.Find(two));
+    }
+
+    /// <summary>The document changed while the clipboard was busy: the cut stays a copy rather than delete topics
+    /// from a document that is no longer the one copied from.</summary>
+    [AvaloniaFact]
+    public async Task A_cut_whose_document_changed_meanwhile_only_copies()
+    {
+        (ViewModels.MainViewModel main, FakeUiServices ui, TopicId one, TopicId two) = TwoSelected();
+        ui.ClipboardGate = new TaskCompletionSource<bool>();
+
+        main.Execute(CommandId.Cut);
+        main.Apply(new SetTopicText(main.ActiveMap.Id, one, "Renamed"));
+        ui.ClipboardGate.SetResult(true);
+        await Task.Yield();
+        Session.Pump();
+
+        Assert.NotNull(main.ActiveMap.Find(one));
+        Assert.NotNull(main.ActiveMap.Find(two));
+        Assert.Equal("One\nTwo\n", ui.Clipboard.Text);
+    }
 }

@@ -17,7 +17,7 @@ internal sealed partial class MapCanvas
     protected override AutomationPeer OnCreateAutomationPeer() => new MapCanvasAutomationPeer(this);
 
     /// <summary>What a screen reader says for the canvas now.</summary>
-    internal string SpokenName => Describe(Map, SelectedTopic, SelectedRelationship);
+    internal string SpokenName => Describe(Map, SelectedTopic, SelectedRelationship, SelectedTopics.Count);
 
     /// <summary>Tells a listening screen reader the selection changed; called after the properties it reads change.</summary>
     private void AnnounceSelection()
@@ -38,9 +38,10 @@ internal sealed partial class MapCanvas
 
     /// <summary>
     /// The selected relationship, or the selected topic with its level, its place among its siblings, whether it is
-    /// collapsed, its markers, note and links. Words from Strings.resx; the topic's own text first.
+    /// collapsed, its markers, note and links. Words from Strings.resx; the topic's own text first, after how many are
+    /// selected when there are several, since Delete and Cut then act on all of them.
     /// </summary>
-    internal static string Describe(Map? map, TopicId? topic, RelationshipId? relationship)
+    internal static string Describe(Map? map, TopicId? topic, RelationshipId? relationship, int selectedCount = 1)
     {
         if (map is null)
         {
@@ -61,7 +62,13 @@ internal sealed partial class MapCanvas
         }
 
         Topic selected = location.Topic;
-        var parts = new List<string> { OneLine(selected.Text) };
+        var parts = new List<string>();
+        if (selectedCount > 1)
+        {
+            parts.Add(string.Format(CultureInfo.CurrentCulture, Strings.A11y_SelectedCountFormat, selectedCount));
+        }
+
+        parts.Add(OneLine(selected.Text));
         parts.Add(location.Depth switch
         {
             0 => Strings.A11y_LevelCentral,

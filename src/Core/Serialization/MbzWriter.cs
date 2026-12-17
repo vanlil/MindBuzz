@@ -49,7 +49,13 @@ public static class MbzWriter
     /// When set, every entry is encrypted with AES-256 under it. An encrypted file is not
     /// byte-for-byte repeatable: each write draws a new random salt.
     /// </param>
-    public static void Write(Stream stream, Document document, string generator, string? password = null)
+    /// <exception cref="DocumentTooLargeException">The document is larger than the reader accepts; nothing usable
+    /// was written.</exception>
+    public static void Write(Stream stream, Document document, string generator, string? password = null) =>
+        Write(stream, document, generator, password, MbzLimits.MaxEntryBytes);
+
+    /// <param name="maxEntryBytes">The reader's limit; smaller in tests, so they need not write 128 MiB.</param>
+    internal static void Write(Stream stream, Document document, string generator, string? password, long maxEntryBytes)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(document);
@@ -57,15 +63,15 @@ public static class MbzWriter
         if (!string.IsNullOrEmpty(password))
         {
             using var plain = new MemoryStream();
-            Write(plain, document, generator);
+            Write(plain, document, generator, password: null, maxEntryBytes);
             plain.Position = 0;
             MbzCrypto.Encrypt(plain, stream, password);
             return;
         }
 
         using var zip = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true);
-        WriteEntry(zip, MbzFormat.FormatEntry, writer => WriteFormat(writer, generator));
-        WriteEntry(zip, MbzFormat.DocumentEntry, writer => WriteDocument(writer, document));
+        WriteEntry(zip, MbzFormat.FormatEntry, maxEntryBytes, writer => WriteFormat(writer, generator));
+        WriteEntry(zip, MbzFormat.DocumentEntry, maxEntryBytes, writer => WriteDocument(writer, document));
     }
 
     /// <summary>The document as bytes, for tests and the round-trip check.</summary>
@@ -76,12 +82,14 @@ public static class MbzWriter
         return stream.ToArray();
     }
 
-    private static void WriteEntry(ZipArchive zip, string name, Action<Utf8JsonWriter> write)
+    private static void WriteEntry(ZipArchive zip, string name, long maxEntryBytes, Action<Utf8JsonWriter> write)
     {
         ZipArchiveEntry entry = zip.CreateEntry(name, CompressionLevel.Optimal);
         entry.LastWriteTime = MbzFormat.EntryTime;
 
-        using Stream stream = entry.Open();
+        // The reader refuses an entry over its limit, so a save must never write one: it would replace a readable
+        // document with one that cannot be opened. Throwing here leaves the original file as it was.
+        using Stream stream = new CountingStream(entry.Open(), maxEntryBytes);
         using (var writer = new Utf8JsonWriter(stream, JsonOptions))
         {
             write(writer);
@@ -232,5 +240,75 @@ public static class MbzWriter
         }
 
         writer.WriteEndObject();
+    }
+}
+
+/// <summary>The document is larger than MindBuzz can open again, so it was not saved.</summary>
+public sealed class DocumentTooLargeException : IOException
+{
+    public DocumentTooLargeException()
+        : base("The document is larger than MindBuzz can open.")
+    {
+    }
+
+    public DocumentTooLargeException(string message)
+        : base(message)
+    {
+    }
+
+    public DocumentTooLargeException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>A write-only stream that refuses to take more than a set number of bytes.</summary>
+internal sealed class CountingStream(Stream inner, long limit) : Stream
+{
+    private long _written;
+
+    public override bool CanRead => false;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => true;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => _written;
+        set => throw new NotSupportedException();
+    }
+
+    public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+    public override void Write(ReadOnlySpan<byte> buffer)
+    {
+        _written += buffer.Length;
+        if (_written > limit)
+        {
+            throw new DocumentTooLargeException();
+        }
+
+        inner.Write(buffer);
+    }
+
+    public override void Flush() => inner.Flush();
+
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            inner.Dispose();
+        }
+
+        base.Dispose(disposing);
     }
 }
